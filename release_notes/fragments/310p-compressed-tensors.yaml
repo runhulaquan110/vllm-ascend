@@ -1,0 +1,9 @@
+# NOTE: rename this file to <PR number>.yaml and set `pr:` to the matching number.
+pr: 0
+entries:
+  - category: feature
+    text: >-
+      Added compressed-tensors (LLM-Compressor) quantization support on Ascend
+      310P. Users can now serve LLM-Compressor W8A8 and W8A8_DYNAMIC integer
+      quantized models on 310P via `--quantization compressed-tensors`.
+    hardware: [310P]

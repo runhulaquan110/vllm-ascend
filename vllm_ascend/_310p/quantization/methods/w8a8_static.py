@@ -19,9 +19,13 @@ from typing import Any
 
 import torch
 import torch_npu
+from vllm.config import get_current_vllm_config
 from vllm.model_executor.utils import refill_derived, replace_parameter
 
-from vllm_ascend.utils import maybe_trans_nz
+from vllm_ascend.utils import (
+    COMPRESSED_TENSORS_METHOD,
+    maybe_trans_nz,
+)
 
 from .registry import register_scheme
 from .w8a8_base import AscendW8A8Linear310pScheme
@@ -34,6 +38,9 @@ class AscendW8A8LinearMethod310(AscendW8A8Linear310pScheme):
     Notes:
       - This scheme is discovered via 310P local registry.
     """
+
+    def __init__(self) -> None:
+        self.quant_method = get_current_vllm_config().quant_config.get_name()
 
     def get_perchannel_param(self, output_size: int, params_dtype: torch.dtype) -> dict[str, Any]:
         params: dict[str, Any] = {}
@@ -59,6 +66,9 @@ class AscendW8A8LinearMethod310(AscendW8A8Linear310pScheme):
             )
 
         quant_bias = layer.quant_bias if tp_rank == 0 else None
+
+        if self.quant_method == COMPRESSED_TENSORS_METHOD:
+            quant_bias = bias
 
         # NOTE(310P):
         # - Current torch_npu.npu_quant_matmul on Ascend 310P expects the weight layout in a transposed form
@@ -92,3 +102,9 @@ class AscendW8A8LinearMethod310(AscendW8A8Linear310pScheme):
         # ---- dequant stage tensors ----
         layer.weight_scale.data = torch.flatten(layer.weight_scale.data)
         layer.weight_offset.data = torch.flatten(layer.weight_offset.data)
+        if self.quant_method == COMPRESSED_TENSORS_METHOD:
+            # compressed-tensors checkpoints carry input_scale/weight_scale and
+            # no deq_scale. Rebuild it from the loaded scales, mirroring the
+            # generic W8A8 static scheme.
+            deq_scale = layer.input_scale.data * layer.weight_scale.data
+            replace_parameter(layer, "deq_scale", deq_scale)

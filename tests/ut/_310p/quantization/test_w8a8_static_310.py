@@ -13,7 +13,7 @@
 # See the License for the specific language governing permissions and
 # limitations under the License.
 
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock, Mock, patch
 
 import torch
 
@@ -21,10 +21,16 @@ from tests.ut.base import TestBase
 from vllm_ascend._310p.quantization.methods.w8a8_static import AscendW8A8LinearMethod310
 from vllm_ascend.device.hardware import AscendDeviceType
 from vllm_ascend.device.hardware_profile import get_hardware_profile
+from vllm_ascend.utils import ASCEND_QUANTIZATION_METHOD, COMPRESSED_TENSORS_METHOD
 
 
 class TestAscendW8A8LinearMethod310(TestBase):
-    def setUp(self):
+    @patch("vllm_ascend._310p.quantization.methods.w8a8_static.get_current_vllm_config")
+    def setUp(self, get_current_vllm_config):
+        mock_vllm_config = Mock()
+        mock_vllm_config.quant_config = Mock()
+        mock_vllm_config.quant_config.get_name.return_value = ASCEND_QUANTIZATION_METHOD
+        get_current_vllm_config.return_value = mock_vllm_config
         self.method = AscendW8A8LinearMethod310()
 
     def test_get_weight_310(self):
@@ -188,3 +194,41 @@ class TestAscendW8A8LinearMethod310(TestBase):
         torch.testing.assert_close(layer.aclnn_input_scale.data, torch.full((4,), 0.5, dtype=torch.float16))
         torch.testing.assert_close(layer.aclnn_input_scale_reciprocal.data, torch.full((4,), 2.0, dtype=torch.float16))
         torch.testing.assert_close(layer.aclnn_input_offset, torch.full((4,), 5.0, dtype=torch.float16))
+
+    @patch("torch.ops.vllm.quantize")
+    @patch("torch_npu.npu_quant_matmul")
+    def test_apply_with_compressed_tensors_uses_bias(self, mock_npu_quant_matmul, mock_quantize):
+        self.method.quant_method = COMPRESSED_TENSORS_METHOD
+        layer = MagicMock()
+        layer.aclnn_input_scale = torch.randn(256)
+        layer.aclnn_input_scale_reciprocal = 1.0 / layer.aclnn_input_scale
+        layer.aclnn_input_offset = torch.randint(-128, 127, (256,), dtype=torch.int8)
+        layer.weight = torch.randn(128, 256)
+        layer.deq_scale = torch.randn(128)
+        layer.quant_bias = torch.randint(-128, 127, (256,))
+        layer.params_dtype = torch.float16
+
+        x = torch.randint(-128, 127, (32, 128), dtype=torch.int8)
+        bias = torch.randn(256)
+        mock_npu_quant_matmul.return_value = torch.randn(32, 256)
+
+        self.method.apply(layer, x, bias, tp_rank=0)
+
+        mock_quantize.assert_not_called()
+        (args, kwargs) = mock_npu_quant_matmul.call_args
+        self.assertTrue(torch.equal(kwargs["bias"], bias))
+
+    @patch("vllm_ascend._310p.quantization.methods.w8a8_static.maybe_trans_nz", side_effect=lambda x: x)
+    def test_process_weights_after_loading_compressed_tensors_recomputes_deq_scale(self, _mock_trans_nz):
+        self.method.quant_method = COMPRESSED_TENSORS_METHOD
+        layer = MagicMock()
+        layer.weight.data = torch.randint(-128, 127, (128, 256), dtype=torch.int8)
+        layer.input_scale.data = torch.tensor([0.5], dtype=torch.float16)
+        layer.input_offset.data = torch.tensor([0], dtype=torch.int8)
+        layer.weight_scale.data = torch.full((128, 1), 0.25, dtype=torch.float16)
+        layer.weight_offset.data = torch.zeros(128, 1, dtype=torch.float16)
+
+        self.method.process_weights_after_loading(layer)
+
+        expected_deq_scale = torch.full((128,), 0.125, dtype=torch.float16)
+        self.assertTrue(torch.equal(layer.deq_scale.data, expected_deq_scale))
