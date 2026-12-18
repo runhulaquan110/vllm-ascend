@@ -101,9 +101,12 @@ class TestAscendCompressedTensorsConfig310(TestBase):
         result = self.config.get_quant_method(layer, "lm_head")
         self.assertIsInstance(result, AscendUnquantizedLinearMethod)
 
-    def test_get_routed_experts_unquantized_method_310(self):
+    @patch("vllm_ascend._310p.fused_moe.fused_moe.AscendUnquantizedFusedMoEMethod310.__init__")
+    def test_get_routed_experts_unquantized_method_310(self, mock_moe_init):
+        mock_moe_init.return_value = None
         layer = MagicMock(spec=RoutedExperts)
         layer.moe_config = MagicMock()
         with patch.object(self.config, "_get_moe_scheme", return_value=None):
             result = self.config.get_quant_method(layer, "model.layers.0.mlp.experts")
         self.assertIsInstance(result, AscendUnquantizedFusedMoEMethod310)
+        mock_moe_init.assert_called_once_with(layer.moe_config)
