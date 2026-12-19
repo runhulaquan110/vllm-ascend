@@ -30,6 +30,7 @@ from typing import Any, Optional
 import torch
 from vllm.logger import logger
 from vllm.model_executor.layers.linear import LinearBase
+from vllm.model_executor.layers.vocab_parallel_embedding import VocabParallelEmbedding
 from vllm.model_executor.layers.quantization import register_quantization_config
 from vllm.model_executor.layers.quantization.base_config import QuantizeMethodBase
 
@@ -75,6 +76,15 @@ class AscendCompressedTensorsConfig310(AscendCompressedTensorsConfig):
             layer.scheme = moe_scheme
             logger.info_once("Using the vLLM Ascend llmcompressor Quantization now!")
             return AscendFusedMoEMethod(moe_scheme, layer.moe_config)
+
+        if isinstance(layer, VocabParallelEmbedding):
+            if self.get_scheme_dict(layer, prefix) is not None:
+                raise NotImplementedError(
+                    f"Quantized VocabParallelEmbedding is not supported on 310P for {prefix}."
+                )
+            from vllm_ascend._310p.ops.vocab_parallel_embedding import AscendUnquantizedEmbeddingMethod310
+
+            return AscendUnquantizedEmbeddingMethod310()
 
         return None
 

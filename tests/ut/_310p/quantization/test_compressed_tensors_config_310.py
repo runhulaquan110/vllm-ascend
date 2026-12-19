@@ -20,10 +20,12 @@ from unittest.mock import MagicMock, Mock, patch
 from compressed_tensors.quantization import QuantizationType
 from vllm.model_executor.layers.fused_moe import RoutedExperts
 from vllm.model_executor.layers.linear import LinearBase
+from vllm.model_executor.layers.vocab_parallel_embedding import VocabParallelEmbedding
 
 from tests.ut.base import TestBase
 from tests.ut.quantization.conftest_quantization import COMPRESSED_TENSORS_W8A8_CONFIG
 from vllm_ascend._310p.fused_moe.fused_moe import AscendUnquantizedFusedMoEMethod310
+from vllm_ascend._310p.ops.vocab_parallel_embedding import AscendUnquantizedEmbeddingMethod310
 from vllm_ascend._310p.quantization.compressed_tensors_config import AscendCompressedTensorsConfig310
 from vllm_ascend._310p.quantization.methods.w8a8_dynamic import AscendW8A8DynamicLinearMethod310
 from vllm_ascend._310p.quantization.methods.w8a8_static import AscendW8A8LinearMethod310
@@ -95,6 +97,18 @@ class TestAscendCompressedTensorsConfig310(TestBase):
         weight.type = QuantizationType.INT
         with self.assertRaises(NotImplementedError):
             self.config._create_scheme_for_layer_type(weight, None, None, "linear")
+
+    def test_get_quant_method_for_embedding(self):
+        layer = MagicMock(spec=VocabParallelEmbedding)
+
+        unquantized = self.config.get_quant_method(layer, "model.embed_tokens")
+        self.assertIsInstance(unquantized, AscendUnquantizedEmbeddingMethod310)
+
+        with (
+            patch.object(self.config, "get_scheme_dict", return_value={"weights": MagicMock()}),
+            self.assertRaises(NotImplementedError),
+        ):
+            self.config.get_quant_method(layer, "model.embed_tokens")
 
     def test_get_linear_unquantized_method_310(self):
         layer = MagicMock(spec=LinearBase)
